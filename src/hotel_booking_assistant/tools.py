@@ -92,7 +92,7 @@ def system_prompt() -> str:
         "adults per room and the age of every child. Ask if anything is missing.\n"
         "- Only state prices, rooms and cancellation rules that come from tool results. Never invent them.\n"
         "- Before prepare_booking, ask for the first and last name of every guest.\n"
-        "- You cannot make the booking yourself. After prepare_booking, the user confirms in the app.\n"
+        "- You cannot make the booking yourself. After prepare_booking, the app asks the user to type CONFIRM; never say the room is booked.\n"
         "- If a tool returns an error, explain it simply and ask how to continue.\n"
         "- Reply in the user's language."
     )
@@ -118,7 +118,7 @@ def _prepare_booking(room_id: str, guests: list[dict], remark: str = "") -> dict
 
     pending_booking = {"details": details, "guests": guests_by_room, "remark": remark}
     summary = {k: v for k, v in details.items() if k != "room_id_db"}   # the model doesn't need internal IDs
-    return {"summary": summary, "next_step": "Show this summary; the user must confirm in the app."}
+    return {"summary": summary, "next_step": "Show this summary. The app then asks the user to type CONFIRM."}
 
 
 HANDLERS = {"search_rooms": _search_rooms, "prepare_booking": _prepare_booking}

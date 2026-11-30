@@ -1,7 +1,7 @@
 [project]
 name = "hotel-booking-assistant"
 version = "0.1.0"
-description = "Add your description here"
+description = "A chatbot that searches hotel rooms and books them through a B2B booking system"
 readme = "README.md"
 authors = [
     { name = "Haya", email = "hayaokar20@hotmail.com" }
