@@ -65,7 +65,13 @@ def _post(path: str, body: dict) -> dict:
         if response.status_code == 401 and attempt == 0:
             continue
         response.raise_for_status()
-        return response.json()
+        try:
+            return response.json()
+        except ValueError as e:
+            # Treat a broken answer like a network problem: for a booking, we don't know what happened
+            raise httpx.DecodingError(
+                "The booking system sent an answer that isn't JSON.", request=response.request
+            ) from e
 
 
 def build_passengers(rooms: list[dict]) -> list[dict]:
@@ -227,18 +233,24 @@ def build_paxes(details: dict, guests: dict[int, list[dict]]) -> list[dict]:
     return paxes
 
 
-def book_room(details: dict, guests: dict[int, list[dict]], remark: str = "") -> dict:
+def new_client_reference() -> str:
+    """A unique reference per booking, to spot duplicates and to give support if a booking times out."""
+    return f"HBA-{uuid.uuid4().hex[:12].upper()}"
+
+
+def book_room(details: dict, guests: dict[int, list[dict]], remark: str, client_reference: str) -> dict:
     """Make the booking. REAL ACTION: only call this after the guest has confirmed.
 
+    The caller creates client_reference first, so the guest has it even if this call times out.
     Never retry after a timeout: the booking may have gone through, and a retry could book twice.
     (_post only retries on 401, when the server rejected the call and nothing was booked.)
     """
-    client_reference = f"HBA-{uuid.uuid4().hex[:12].upper()}"   # unique per booking, to spot duplicates
+    paxes = build_paxes(details, guests)   # raises ValueError before anything is sent
     result = _post(BOOKING_PATH, {
         "roomIdDB": str(details["room_id_db"]),
         "remark": remark,
         "clientReference": client_reference,
-        "paxes": build_paxes(details, guests),
+        "paxes": paxes,
     })
     # HTTP 200 doesn't mean the booking worked: the B2B system reports failures inside the body
     booking = result.get("booking", {})
