@@ -103,17 +103,10 @@ def system_prompt() -> str:
     )
 
 
-# State kept in code, not in the chat: the model never sees or retypes room IDs.
-# A single global is fine for one user; the web version will need one per chat session.
-last_search = None       # set by search_rooms: dates and the options, in the order the model saw them
-pending_booking = None   # set by prepare_booking; the chat code reads it to ask the person to confirm
-
-
-def _search_rooms(check_in: str, check_out: str, rooms: list[dict]) -> dict:
-    global last_search, pending_booking
+def _search_rooms(check_in: str, check_out: str, rooms: list[dict], session: dict) -> dict:
     options = search_rooms(HOTEL_ID, check_in, check_out, rooms)
-    last_search = {"check_in": check_in, "check_out": check_out, "options": options}
-    pending_booking = None   # a new search means the guest is choosing again
+    session["last_search"] = {"check_in": check_in, "check_out": check_out, "options": options}
+    session["pending_booking"] = None   # a new search means the guest is choosing again
     numbered = [
         {"option": number, **{k: v for k, v in o.items() if k != "room_id"}}
         for number, o in enumerate(options, start=1)
@@ -121,11 +114,10 @@ def _search_rooms(check_in: str, check_out: str, rooms: list[dict]) -> dict:
     return {"options": numbered}
 
 
-def _prepare_booking(option: int, guests: list[dict], remark: str = "") -> dict:
-    global pending_booking
-    if last_search is None or not last_search["options"]:
+def _prepare_booking(option: int, guests: list[dict], session: dict, remark: str = "") -> dict:
+    if session.get("last_search") is None or not session["last_search"]["options"]:
         raise ValueError("There are no search results yet. Search for rooms first.")
-    options = last_search["options"]
+    options = session["last_search"]["options"]
     option = int(option)
     if not 1 <= option <= len(options):
         raise ValueError(f"Option must be a number from 1 to {len(options)}.")
@@ -140,10 +132,10 @@ def _prepare_booking(option: int, guests: list[dict], remark: str = "") -> dict:
     details = get_room_details(chosen["room_id"])
     build_paxes(details, guests_by_room)   # raises ValueError if names don't match the rooms
 
-    pending_booking = {
+    session["pending_booking"] = {
         "room_id": chosen["room_id"],
-        "check_in": last_search["check_in"],
-        "check_out": last_search["check_out"],
+        "check_in": session["last_search"]["check_in"],
+        "check_out": session["last_search"]["check_out"],
         "details": details,
         "guests": guests_by_room,
         "remark": remark,
@@ -155,7 +147,7 @@ def _prepare_booking(option: int, guests: list[dict], remark: str = "") -> dict:
 HANDLERS = {"search_rooms": _search_rooms, "prepare_booking": _prepare_booking}
 
 
-def handle_tool_call(name: str, arguments: str) -> str:
+def handle_tool_call(name: str, arguments: str, session: dict) -> str:
     """Run one tool call from the model and return the result as JSON text for the tool message.
 
     Errors become a result the model can explain, instead of crashing the chat.
@@ -164,7 +156,7 @@ def handle_tool_call(name: str, arguments: str) -> str:
     if handler is None:
         return json.dumps({"error": f"Unknown tool: {name}"})
     try:
-        result = handler(**json.loads(arguments))
+        result = handler(**json.loads(arguments), session=session)
     except (ValueError, TypeError) as e:          # bad dates, names that don't match the rooms, bad arguments
         result = {"error": str(e)}
     except httpx.HTTPError:                        # B2B system down, timeout, 4xx/5xx, broken answer
@@ -174,7 +166,7 @@ def handle_tool_call(name: str, arguments: str) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
-def handle_tool_calls(message) -> list[dict]:
+def handle_tool_calls(message, session: dict) -> list[dict]:
     """Run every tool call in one model message (same idea as the course's handle_tool_calls).
 
     Returns one "tool" message per call, ready for messages.extend(...).
@@ -184,7 +176,7 @@ def handle_tool_calls(message) -> list[dict]:
         responses.append({
             "role": "tool",
             "tool_call_id": tool_call.id,
-            "content": handle_tool_call(tool_call.function.name, tool_call.function.arguments),
+            "content": handle_tool_call(tool_call.function.name, tool_call.function.arguments, session),
         })
     return responses
 
@@ -195,9 +187,9 @@ def _format_time(iso: str) -> str:
     return datetime.fromisoformat(iso).strftime("%d %b %Y, %H:%M UTC")
 
 
-def confirmation_prompt() -> str:
+def confirmation_prompt(session: dict) -> str:
     """The total and cancellation terms, written by code from the stored booking, not by the model."""
-    b = pending_booking
+    b = session["pending_booking"]
     d = b["details"]
     if d["free_cancellation_until"]:
         cancellation = f"Free cancellation until {_format_time(d['free_cancellation_until'])}."
@@ -224,11 +216,10 @@ def _unknown_reply(reference: str) -> str:
     )
 
 
-def confirm_booking() -> str:
+def confirm_booking(session: dict) -> str:
     """Run when the guest types CONFIRM and a booking is pending. Returns the message for the guest."""
-    global pending_booking
-    booking = pending_booking
-    pending_booking = None   # cleared first, so a second CONFIRM can never book twice
+    booking = session["pending_booking"]
+    session["pending_booking"] = None   # cleared first, so a second CONFIRM can never book twice
 
     # The price can change between prepare and confirm, so check it again before booking
     try:
@@ -237,8 +228,8 @@ def confirm_booking() -> str:
         return "Sorry, I couldn't check this room again, so nothing was booked. Would you like me to search again?"
 
     if _price_terms(fresh) != _price_terms(booking["details"]):
-        pending_booking = {**booking, "details": fresh}
-        return "The price or cancellation rules have changed. Nothing was booked yet.\n\n" + confirmation_prompt()
+        session["pending_booking"] = {**booking, "details": fresh}
+        return "The price or cancellation rules have changed. Nothing was booked yet.\n\n" + confirmation_prompt(session)
 
     reference = new_client_reference()   # created before booking, so the guest has it even after a timeout
     try:
