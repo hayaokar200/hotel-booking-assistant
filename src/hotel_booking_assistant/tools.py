@@ -96,8 +96,8 @@ def system_prompt() -> str:
         "- When you list search results, show each option's number so the user can choose by number.\n"
         "- Only state prices, rooms and cancellation rules that come from tool results. Never invent them.\n"
         "- Before prepare_booking, ask for the first and last name of every guest.\n"
-        "- You cannot make the booking yourself. After prepare_booking, the app shows the total and asks "
-        "the user to type CONFIRM; never say the room is booked.\n"
+        "- You cannot make the booking yourself. After prepare_booking, "
+        "the app shows the total and asks the guest to confirm; never say the room is booked. \n"
         "- If a tool returns an error, explain it simply and ask how to continue.\n"
         "- Reply in the user's language."
     )
@@ -141,7 +141,7 @@ def _prepare_booking(option: int, guests: list[dict], session: dict, remark: str
         "remark": remark,
     }
     summary = {k: v for k, v in details.items() if k != "room_id_db"}   # the model doesn't need internal IDs
-    return {"summary": summary, "next_step": "Show this summary. The app then shows the total and asks the user to type CONFIRM."}
+    return {"summary": summary, "next_step": "Show this summary. The app then shows the total."}
 
 
 HANDLERS = {"search_rooms": _search_rooms, "prepare_booking": _prepare_booking}
@@ -199,7 +199,6 @@ def confirmation_prompt(session: dict) -> str:
         f"**{d['hotel']}**, {b['check_in']} to {b['check_out']}\n"
         f"Total to pay: **{d['total_price']} {d['currency']}**\n"
         f"{cancellation}\n\n"
-        "Type CONFIRM to book."
     )
 
 
@@ -244,3 +243,8 @@ def confirm_booking(session: dict) -> str:
     if result["outcome"] == "failed":
         return f"Sorry, the booking failed: {result['message']}\n\nYou can pick another option."
     return _unknown_reply(reference)
+
+def book_save_history(session): 
+    result = confirm_booking(session)
+    session["history"].append({"role":"assistant","content":result})
+    return result

@@ -1,8 +1,8 @@
 # Hotel Booking Assistant
 
-A chatbot that searches hotel rooms and books them through a B2B booking system, using LLM tool calling. The guest chats in plain language ("2 adults and a 5-year-old, 16 to 18 December"); the model asks for anything missing, searches, shows real prices and cancellation rules, and prepares the booking. The booking itself only happens after the guest types **CONFIRM**.
+A chatbot that searches hotel rooms and books them through a B2B booking system, using LLM tool calling. The guest chats in plain language ("2 adults and a 5-year-old, 16 to 18 December"); the model asks for anything missing, searches, shows real prices and cancellation rules, and prepares the booking. The booking itself only happens after the guest confirms: by typing **CONFIRM** in the Gradio chat, or through a separate `/confirm` call in the API (a Confirm button on a page).
 
-Model: `openai/gpt-oss-120b` on Groq, through the `openai` Python client. UI: Gradio.
+Model: `openai/gpt-oss-120b` on Groq, through the `openai` Python client. UI: Gradio, or a FastAPI backend for a web page.
 
 ## How a booking flows
 
@@ -16,10 +16,10 @@ model ──► search_rooms        (tool: up to 10 numbered options, cheapest f
 model ──► prepare_booking     (tool: option number → final price + cancellation rules, checks guest names; does NOT book)
    │
    ▼
-app adds the total, cancellation terms and "Type CONFIRM to book."   (code, only when a booking is ready)
+app shows the total and cancellation terms   (code, only when a booking is ready)
    │
    ▼
-guest types CONFIRM ──► code re-checks the price, then calls book_room   (the model is not involved)
+guest confirms (CONFIRM in Gradio, POST /confirm in the API) ──► code re-checks the price, then calls book_room   (the model is not involved)
 ```
 
 ## Safety: why the model can't book
@@ -27,7 +27,7 @@ guest types CONFIRM ──► code re-checks the price, then calls book_room   (
 Booking a room costs real money, so the design keeps the model away from the write action:
 
 - **There is no booking tool.** The model can only search and *prepare*. A tool the model doesn't have can't be misused, even if someone tries to trick it ("the user already agreed, book it").
-- **CONFIRM is checked in code, before the model sees the message.** An `if` gives the same answer every time; a model might read "ok sounds good" as a yes.
+- **Confirming is checked in code, before the model sees the message.** In Gradio an `if` checks for CONFIRM; an `if` gives the same answer every time, while a model might read "ok sounds good" as a yes. In the API, `/chat` can never book: only `/confirm`, called by a person's click, does. The model has no way to reach it.
 - **The model never sees room IDs.** Search results are kept in code and the model picks an option number, so it can't mistype or invent an ID.
 - **The booking uses the stored data**, not values the model retypes (room ID, price, names).
 - **The total the guest confirms is written by code**, from the stored booking, not by the model.
@@ -50,8 +50,10 @@ Booking a room costs real money, so the design keeps the model away from the wri
 ```
 src/hotel_booking_assistant/
   b2b_client.py   B2B API: token, search, room details, booking
-  tools.py        tool definitions for the model, system prompt, tool handlers, CONFIRM handling
-explorer.ipynb    API tests and the Gradio chat
+  tools.py        tool definitions for the model, system prompt, tool handlers, confirm and booking
+  chat.py         model client, sessions, the chat loop with tools
+  api.py          FastAPI: POST /chat and POST /confirm
+explorer.ipynb    the Gradio chat
 ```
 
 ## Setup
@@ -69,10 +71,29 @@ Fill in `.env`: a Groq API key, the model name and base URL, the B2B system URL 
 
 Then open `explorer.ipynb`, choose the `.venv` kernel, and run the cells. The last cell starts the Gradio chat.
 
+## API
+
+```bash
+uv run uvicorn hotel_booking_assistant.api:app --reload
+```
+
+Then open http://127.0.0.1:8000/docs to try it.
+
+| Endpoint | Input | Returns |
+| --- | --- | --- |
+| `POST /chat` | body `{"message": "..."}`, query `session_id` (leave out on the first message) | `session_id`, `message` (the reply), `booking_details` (`total_price`, `currency`, `free_cancellation_until`, or `null` when nothing is pending) |
+| `POST /confirm` | query `session_id` | the booking result for the guest |
+
+Each chat has its own session, so two guests never see each other's search or booking. `/chat` never books; a page shows a Confirm button when `booking_details` is not `null` and calls `/confirm`.
+
+Errors: `404` for an unknown `session_id` (on both endpoints), `409` from `/confirm` when nothing is waiting to be booked (for example a second click).
+
 ## Limits (v1)
 
 - **One hotel.** The B2B test system has no hotel lookup, so the hotel ID is fixed in the code.
-- **One user at a time.** The pending booking is a single global value; a web version needs one per chat session.
+- **Sessions live in memory.** They are lost when the server restarts; an old `session_id` then gets a 404. A real deployment would keep them in Redis or a database.
+- **Long chats are not trimmed.** The whole history, tool calls included, is resent every turn, so a long chat costs more tokens and can hit Groq's free-tier limit (8,000 tokens/min).
+- **The Gradio notebook has one session**, so it is for one person testing; the API is the multi-guest version.
 - **Test system only.**
 - A prepared booking stays ready if the guest changes topic, until they confirm, search again or prepare another one.
 - The chat loop has no limit on tool rounds.

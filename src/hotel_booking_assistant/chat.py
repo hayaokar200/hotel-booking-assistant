@@ -22,10 +22,7 @@ def new_session():
      
 def run_chat(message,session) :
     session["history"].append({"role": "user", "content": message})
-    if message.strip().lower() == "confirm" and session.get("pending_booking") is not None:
-        result = tools.confirm_booking(session)
-        session["history"].append({"role":"assistant","content":result})
-        return result
+    
     messages = [{"role":"system","content":system_prompt()}] +  session["history"]
 
     response = client.chat.completions.create(model=MODEL, reasoning_effort="low", messages=messages, tools=TOOLS)
